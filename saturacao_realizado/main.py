@@ -45,6 +45,15 @@ if getattr(sys, 'frozen', False):
     caminho_base = os.path.join(os.path.dirname(sys.executable), _mod)
 else:
     caminho_base = os.path.dirname(os.path.abspath(__file__))
+
+# BD (VEÍCULOS, FLUXO, ...) lives in one shared top-level folder used by
+# every module — see common/bd_path.py.
+if not getattr(sys, 'frozen', False):
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+from common.bd_path import get_bd_dir
+caminho_bd = get_bd_dir()
 # --- START: Global variables for filtering ---
 # Stores the complete, unfiltered data from the Treeview
 original_tree_data = []
@@ -54,12 +63,12 @@ filter_widgets = {}
 
 
 # ------------------- carregar veículos dinâmicos -------------------
-def load_veiculos(caminho_base):
+def load_veiculos(caminho_bd):
     possible_files = [
-        os.path.join(caminho_base, "BD", "VEÍCULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "Veiculos.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xls")
+        os.path.join(caminho_bd, "VEÍCULOS.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xlsx"),
+        os.path.join(caminho_bd, "Veiculos.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xls")
     ]
     for fpath in possible_files:
         if os.path.exists(fpath):
@@ -114,7 +123,7 @@ _FALLBACK_VEICULOS_DISPLAY = {
 }
 
 # load display dict (used for labels) and build lookup dict (case-insensitive) used for mapping
-veiculos_display = load_veiculos(caminho_base) or _FALLBACK_VEICULOS_DISPLAY
+veiculos_display = load_veiculos(caminho_bd) or _FALLBACK_VEICULOS_DISPLAY
 # build lookup dict (includes uppercase keys for robustness)
 veiculos_lookup = {}
 for k, v in veiculos_display.items():
@@ -564,12 +573,8 @@ def update_progress_callback(message):
 
 def check_database_updates():
     """Check and update database files in a thread"""
-    # Use resource_path to handle both dev and PyInstaller paths
-    update_db_path = resource_path('Update DataBase')
-    if update_db_path not in sys.path:
-        sys.path.insert(0, update_db_path)
     try:
-        from Update_Manager import check_and_update_files
+        from common.update_database.Update_Manager import check_and_update_files
         
         # Show initial message
         update_progress_callback("Verificando atualizações do banco de dados...")
