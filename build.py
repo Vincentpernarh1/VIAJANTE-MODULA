@@ -10,13 +10,11 @@ PyInstaller.__main__.run([
     '--add-data=VIAJANTE/carreta.png;VIAJANTE',
     '--add-data=VIAJANTE/Viajante.png;VIAJANTE',
     '--add-data=VIAJANTE/Viajante.ico;VIAJANTE',
-    '--add-data=VIAJANTE/Update DataBase;VIAJANTE/Update DataBase',
 
     # ── SATURACAO REALIZADO ───────────────────────────────────────────
     '--add-data=saturacao_realizado/carreta.png;saturacao_realizado',
     '--add-data=saturacao_realizado/Viajante.png;saturacao_realizado',
     '--add-data=saturacao_realizado/Viajante.ico;saturacao_realizado',
-    '--add-data=saturacao_realizado/Update DataBase;saturacao_realizado/Update DataBase',
 
     # ── VIAJANTE ENGENHARIA ───────────────────────────────────────────
     '--add-data=VIAJANTE_ENGENHARIA/carreta.png;VIAJANTE_ENGENHARIA',
@@ -31,6 +29,10 @@ PyInstaller.__main__.run([
     '--hidden-import=saturacao_realizado.DB',
     '--hidden-import=VIAJANTE_ENGENHARIA.main',
     '--hidden-import=VIAJANTE_ENGENHARIA.DB',
+    # ── shared BD folder + SharePoint update mechanism (common/) ───────
+    '--hidden-import=common.bd_path',
+    '--hidden-import=common.update_database.Update_Manager',
+    '--hidden-import=common.update_database.Update_Navigation',
     '--hidden-import=playwright',
     '--hidden-import=playwright.sync_api',
     '--hidden-import=dotenv',

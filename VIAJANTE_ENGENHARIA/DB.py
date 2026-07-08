@@ -38,7 +38,16 @@ if getattr(sys, 'frozen', False):
     caminho_base = os.path.join(os.path.dirname(sys.executable), _mod)
 else:
     caminho_base = os.path.dirname(os.path.abspath(__file__))
-    
+
+# BD (VEÍCULOS, FLUXO, BD_CADASTRO_*, ...) lives in one shared top-level
+# folder used by every module — see common/bd_path.py.
+if not getattr(sys, 'frozen', False):
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+from common.bd_path import get_bd_dir
+caminho_bd = get_bd_dir()
+
 
 def Processar_Demandas(cod_destino, pasta_demandas="Demandas"):
     """
@@ -333,7 +342,7 @@ def calcular_empilhamento(df_saturacao, db_empilhamento):
 
 
 
-def completar_informacoes(tree, veiculo, tree_resumo, canvas_caminhoes, caminhao_img, usar_manual=False,caminho_BD = 'BD'):
+def completar_informacoes(tree, veiculo, tree_resumo, canvas_caminhoes, caminhao_img, usar_manual=False,caminho_BD = caminho_bd):
 
 
     def split_key_logic(code):
@@ -759,7 +768,7 @@ def completar_informacoes(tree, veiculo, tree_resumo, canvas_caminhoes, caminhao
 
 def consolidar_dados():
     # Carrega os dados
-    fluxos_path = os.path.join(caminho_base, "BD", "FLUXO.xlsx")
+    fluxos_path = os.path.join(caminho_bd, "FLUXO.xlsx")
     fluxos = pd.read_excel(fluxos_path, sheet_name='FLUXOS')
     template = pd.read_excel('VIAJANTE.xlsx', sheet_name='Template Completo')
 
@@ -781,9 +790,9 @@ def consolidar_dados():
 
     # --- Build vehicle code -> name mapping (try multiple filename variants) ---
     veic_files = [
-        os.path.join(caminho_base, "BD", "VEÍCULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "Veiculos.xlsx")
+        os.path.join(caminho_bd, "VEÍCULOS.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xlsx"),
+        os.path.join(caminho_bd, "Veiculos.xlsx")
     ]
     veic_map = {}
     for vf in veic_files:

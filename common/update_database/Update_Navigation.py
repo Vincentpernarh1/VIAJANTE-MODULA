@@ -9,21 +9,24 @@ from playwright.sync_api import sync_playwright
 from datetime import datetime
 import shutil
 
-# PyInstaller-compatible path resolution
+# Make the shared `common` package importable regardless of how/where this
+# module is launched from. Frozen builds resolve `common.bd_path` via the
+# PyInstaller hidden-import instead, so this is a dev-mode-only concern.
+if not getattr(sys, 'frozen', False):
+    _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+from common.bd_path import get_bd_dir
+
+# PyInstaller-compatible path resolution (used only for the debug screenshot fallback)
 if getattr(sys, 'frozen', False):
-    # Running from PyInstaller .exe
     script_dir = sys._MEIPASS
 else:
-    # Running from source
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
-# Load environment variables using absolute path
-env_path = os.path.join(script_dir, "BD", ".env")
-if not os.path.exists(env_path):
-    # Fallback for source code structure
-    env_path = os.path.join(script_dir, "..", "BD", ".env")
-    env_path = os.path.abspath(env_path)
-
+# Load environment variables from the single shared BD folder
+bd_dir = get_bd_dir()
+env_path = os.path.join(bd_dir, ".env")
 dotenv.load_dotenv(dotenv_path=env_path)
 sharepoint_url = os.getenv("SHAREPOINT_URL")
 
@@ -32,17 +35,10 @@ if not sharepoint_url:
 
 print(f"SharePoint URL: {sharepoint_url}")
 
-# Create the download folder path - BD folder should be alongside the .exe or in source structure
+# All modules (VIAJANTE, saturacao_realizado, VIAJANTE_ENGENHARIA) share this
+# one BD folder, so a download performed by any of them is visible to all.
 current_date = datetime.now().strftime("%Y-%m-%d")
-if getattr(sys, 'frozen', False):
-    # When running from .exe, BD folder is alongside the executable
-    download_folder = os.path.join(os.path.dirname(sys.executable), "BD")
-else:
-    # When running from source
-    download_folder = os.path.join(script_dir, "..", "BD")
-    download_folder = os.path.abspath(download_folder)
-
-# Ensure the download folder exists
+download_folder = bd_dir
 os.makedirs(download_folder, exist_ok=True)
 
 print(f"Download folder: {download_folder}")
@@ -325,13 +321,13 @@ def cleanup_old_versions(filename, current_file, silent=False):
     """Delete old versions of the file, keeping only the newly downloaded one"""
     import glob
     import re
-    
+
     # Find all files in the download folder
     all_files = os.listdir(download_folder)
-    
+
     # Pattern to match: {filename}_YYYY-MM-DD.extension (dated backups only)
     date_pattern = re.compile(rf"^{re.escape(filename)}_\d{{4}}-\d{{2}}-\d{{2}}\..+$")
-    
+
     deleted_count = 0
     for file in all_files:
         # Check if it matches our dated backup pattern
@@ -347,26 +343,26 @@ def cleanup_old_versions(filename, current_file, silent=False):
                 except Exception as e:
                     if not silent:
                         print(f"  ⚠️  Could not delete {file}: {e}")
-    
+
     if deleted_count == 0 and not silent:
         print(f"  ℹ️  No old versions to clean up")
-    
+
     return deleted_count
 
 def download_file_from_sharepoint(page, filename, silent=False, progress_callback=None):
     """Download a specific file from the SharePoint page"""
     if not silent:
         print(f"\nLooking for {filename} file...")
-    
+
     if progress_callback:
         progress_callback(f"Procurando arquivo {filename}...")
-    
+
     # Wait a moment for page to be ready
     page.wait_for_timeout(2000)
-    
+
     # Try to find and click the file
     file_found = False
-    
+
     # Try different approaches to find the file
     selectors_to_try = [
         f"button[name*='{filename}']",
@@ -375,72 +371,72 @@ def download_file_from_sharepoint(page, filename, silent=False, progress_callbac
         f"text={filename}.xlsx",
         f"text={filename}",
     ]
-    
+
     for selector in selectors_to_try:
         try:
             element = page.locator(selector).first
             if element.is_visible(timeout=2000):
                 if not silent:
                     print(f"  ✓ Found file using selector: {selector}")
-                
+
                 if progress_callback:
                     progress_callback(f"Baixando {filename}...")
-                
+
                 # Right-click to open context menu
                 element.click(button="right")
                 page.wait_for_timeout(1000)
-                
+
                 # Look for download option in context menu (EN/PT)
                 download_option = page.locator("text=Download").first
                 if not download_option.is_visible(timeout=1000):
                     download_option = page.locator("text=Baixar").first
-                
+
                 # Click download and wait for the download to start
                 with page.expect_download(timeout=30000) as download_info:
                     download_option.click()
-                
+
                 download = download_info.value
                 file_found = True
-                
+
                 # Save the file with a timestamp
                 original_filename = download.suggested_filename
                 file_extension = original_filename.split('.')[-1] if '.' in original_filename else 'xlsx'
                 saved_filename = f"{filename}_{current_date}.{file_extension}"
                 save_path = os.path.join(download_folder, saved_filename)
                 download.save_as(save_path)
-                
+
                 if not silent:
                     print(f"  ✓ Downloaded successfully to: {saved_filename}")
-                
+
                 if progress_callback:
                     progress_callback(f"✓ {filename} baixado com sucesso!")
-                
+
                 # Clean up old versions
                 cleanup_old_versions(filename, save_path, silent=silent)
-                
+
                 return True
         except Exception as e:
             continue
-    
+
     if not file_found:
         if not silent:
             print(f"  ✗ Could not find {filename} file")
         return False
-    
+
     return file_found
 
 
 def download_sharepoint_files(headless=False, silent=False, auto_close=False, progress_callback=None):
     """Main function to download all required files from SharePoint
-    
+
     Args:
         headless: If True, run browser in headless mode (no window)
         silent: If True, suppress print messages
         auto_close: If True, close browser automatically without waiting for input
         progress_callback: Optional function(message) to report progress to GUI
     """
-    
-    
+
+
     with sync_playwright() as p:
         if not seed_automation_profile_from_edge(silent=silent):
             return {f: False for f in FILES_TO_DOWNLOAD}
@@ -448,10 +444,10 @@ def download_sharepoint_files(headless=False, silent=False, auto_close=False, pr
         # Launch Edge with automation profile
         if not silent:
             print("Launching Edge browser for automation...")
-        
+
         if progress_callback:
             progress_callback("Abrindo navegador Edge...")
-        
+
         # Always use the installed Microsoft Edge so SSO sessions work correctly
         launch_args = [
             f"--profile-directory={automation_profile_directory}",
@@ -468,24 +464,24 @@ def download_sharepoint_files(headless=False, silent=False, auto_close=False, pr
             ignore_default_args=["--enable-automation"],
             args=launch_args,
         )
-        
+
         try:
             # Navigate to SharePoint
             if not silent:
                 print(f"Navigating to SharePoint...")
                 print("\nUsing temporary profile seeded from your Edge SSO session.")
                 print()
-            
+
             if progress_callback:
                 progress_callback("Conectando ao SharePoint...")
 
             page = navigate_to_sharepoint(context, sharepoint_url, silent=silent, max_attempts=3)
             if not silent:
                 print("Page loaded!")
-            
+
             if progress_callback:
                 progress_callback("SharePoint carregado - iniciando downloads...")
-            
+
             # Wait for authentication and library readiness before trying to find files.
             page.wait_for_timeout(2000)
             ready = wait_for_sharepoint_ready(
@@ -499,13 +495,13 @@ def download_sharepoint_files(headless=False, silent=False, auto_close=False, pr
                 if not silent:
                     print("Could not confirm authenticated SharePoint access. Aborting downloads.")
                 return {f: False for f in FILES_TO_DOWNLOAD}
-            
+
             # Download each file
             results = {}
             for filename in FILES_TO_DOWNLOAD:
                 success = download_file_from_sharepoint(page, filename, silent=silent, progress_callback=progress_callback)
                 results[filename] = success
-            
+
             # Summary
             if not silent:
                 print("\n" + "="*70)
@@ -514,9 +510,9 @@ def download_sharepoint_files(headless=False, silent=False, auto_close=False, pr
                 for filename, success in results.items():
                     status = "✓ SUCCESS" if success else "✗ FAILED"
                     print(f"{status}: {filename}")
-            
+
             return results  # Return results for programmatic use
-            
+
         except Exception as e:
             if not silent:
                 print(f"\n✗ Error: {e}")
@@ -526,7 +522,7 @@ def download_sharepoint_files(headless=False, silent=False, auto_close=False, pr
             if not silent:
                 print(f"Screenshot saved to: {screenshot_path}")
             return {f: False for f in FILES_TO_DOWNLOAD}
-        
+
         finally:
             if not silent and not auto_close:
                 input("\nPress Enter to close the browser...")

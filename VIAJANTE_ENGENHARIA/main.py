@@ -36,6 +36,15 @@ if getattr(sys, 'frozen', False):
     caminho_base = os.path.join(os.path.dirname(sys.executable), _mod)
 else:
     caminho_base = os.path.dirname(os.path.abspath(__file__))
+
+# BD (VEÍCULOS, FLUXO, ...) lives in one shared top-level folder used by
+# every module — see common/bd_path.py.
+if not getattr(sys, 'frozen', False):
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+from common.bd_path import get_bd_dir
+caminho_bd = get_bd_dir()
 # --- START: Global variables for filtering ---
 # Stores the complete, unfiltered data from the Treeview
 original_tree_data = []
@@ -45,18 +54,18 @@ filter_widgets = {}
 
 
 # ------------------- carregar veículos dinâmicos -------------------
-def load_veiculos(caminho_base):
+def load_veiculos(caminho_bd):
     """
-    Tries to load VEÍCULOS.xlsx (or VEICULOS.xlsx) from caminho_base/BD and returns a dict:
-    {descricao_stripped: codigo_int_or_str}
+    Tries to load VEÍCULOS.xlsx (or VEICULOS.xlsx) from the shared BD folder
+    and returns a dict: {descricao_stripped: codigo_int_or_str}
     If the file or expected columns are not found, returns None.
     Only returns the display mapping (original descriptions -> code).
     """
     possible_files = [
-        os.path.join(caminho_base, "BD", "VEÍCULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "Veiculos.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xls")
+        os.path.join(caminho_bd, "VEÍCULOS.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xlsx"),
+        os.path.join(caminho_bd, "Veiculos.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xls")
     ]
     for fpath in possible_files:
         if os.path.exists(fpath):
@@ -111,7 +120,7 @@ _FALLBACK_VEICULOS_DISPLAY = {
 }
 
 # load display dict (used for labels) and build lookup dict (case-insensitive) used for mapping
-veiculos_display = load_veiculos(caminho_base) or _FALLBACK_VEICULOS_DISPLAY
+veiculos_display = load_veiculos(caminho_bd) or _FALLBACK_VEICULOS_DISPLAY
 # build lookup dict (includes uppercase keys for robustness)
 veiculos_lookup = {}
 for k, v in veiculos_display.items():
@@ -147,7 +156,7 @@ def input_demanda(cod_destinos):
     cod_destinos: list of codes entered by the user, e.g. [1080, 1046]
     Returns a DataFrame with all matched rows, saving full COD DESTINO values.
     """
-    fluxos = os.path.join(caminho_base, "BD", "FLUXO.xlsx")
+    fluxos = os.path.join(caminho_bd, "FLUXO.xlsx")
     db_fluxos = pd.read_excel(fluxos, sheet_name='FLUXOS')
     
     all_rows = []  # collect all rows here
@@ -451,10 +460,47 @@ footer_left = Label(footer_frame, text="DHL → STELLANTIS",
                     anchor="w", padx=8, pady=0)
 footer_left.pack(side=LEFT, fill=Y)
 
-footer_right = Label(footer_frame, text="Developer: Vincent Pernarh", 
-                     font=("Arial", 7), bg="#002855", fg="#FFCC00", 
+footer_right = Label(footer_frame, text="Developer: Vincent Pernarh",
+                     font=("Arial", 7), bg="#002855", fg="#FFCC00",
                      anchor="e", padx=8, pady=0)
 footer_right.pack(side=RIGHT, fill=Y)
+
+# ------------------- Database Update Check -------------------
+# Check and update database files from SharePoint if needed
+# This runs after GUI is created so we can show progress in the loading_label
+
+def update_progress_callback(message):
+    """Callback to update the loading label with progress messages"""
+    loading_label.config(text=message, bg="#002855", fg="#FFCC00")
+    loading_label.place(relx=0.5, rely=0.5, anchor='center')
+    loading_label.lift()
+    janela.update_idletasks()
+
+def check_database_updates():
+    """Check and update database files in a thread"""
+    try:
+        from common.update_database.Update_Manager import check_and_update_files
+
+        update_progress_callback("Verificando atualizações do banco de dados...")
+
+        update_result = check_and_update_files(
+            max_age_days=5,
+            silent=False,
+            progress_callback=update_progress_callback
+        )
+
+        if update_result.get("updated"):
+            janela.after(0, lambda: finalizar_status("✓ Banco de dados atualizado!", "#2e8b57"))
+        else:
+            janela.after(0, lambda: finalizar_status("✓ Banco de dados atualizado!", "#2e8b57"))
+
+    except Exception as e:
+        print(f"⚠️ Aviso: Não foi possível verificar atualizações: {e}")
+        janela.after(0, lambda: loading_label.place_forget())
+
+# Start update check in background thread
+threading.Thread(target=check_database_updates, daemon=True).start()
+# ---------------------------------------------------------------
 
 janela.mainloop()
 

@@ -14,6 +14,7 @@ import sys
 import glob
 import numpy as np
 import warnings 
+
 import contextlib
 import unicodedata
 
@@ -42,6 +43,15 @@ if getattr(sys, 'frozen', False):
     caminho_base = os.path.join(os.path.dirname(sys.executable), _mod)
 else:
     caminho_base = os.path.dirname(os.path.abspath(__file__))
+
+# BD (VEÍCULOS, FLUXO, BD_CADASTRO_*, ...) lives in one shared top-level
+# folder used by every module — see common/bd_path.py.
+if not getattr(sys, 'frozen', False):
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+from common.bd_path import get_bd_dir
+caminho_bd = get_bd_dir()
 
 # Helper function to find latest file matching pattern
 def get_latest_file(pattern, fallback=None):
@@ -430,10 +440,10 @@ def _load_vehicle_mapping():
     }
     
     possible_files = [
-        os.path.join(caminho_base, "BD", "VEÍCULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xlsx"),
-        os.path.join(caminho_base, "BD", "Veiculos.xlsx"),
-        os.path.join(caminho_base, "BD", "VEICULOS.xls")
+        os.path.join(caminho_bd, "VEÍCULOS.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xlsx"),
+        os.path.join(caminho_bd, "Veiculos.xlsx"),
+        os.path.join(caminho_bd, "VEICULOS.xls")
     ]
     
     for fpath in possible_files:
@@ -622,7 +632,7 @@ def calcular_empilhamento(df_saturacao, db_empilhamento):
 
 
 
-def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_BD = 'BD'):
+def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_BD = caminho_bd):
 
     def split_key_logic(code):
         """
@@ -1652,7 +1662,7 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
     # Build vehicle code -> display name mapping (if BD/VEÍCULOS exists)
     code_to_vehicle_name = {}
     try:
-        veic_path = os.path.join(caminho_base, 'BD', 'VEÍCULOS.xlsx')
+        veic_path = os.path.join(caminho_bd, 'VEÍCULOS.xlsx')
         if os.path.exists(veic_path):
             db_veic = pd.read_excel(veic_path)
             cols = {c.strip().upper(): c for c in db_veic.columns}
