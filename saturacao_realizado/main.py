@@ -201,27 +201,28 @@ def normalizar_codigos(campo):
     return [c.strip() for c in re.split(r'\s*,\s*', str(campo).strip()) if c.strip()]
 
 
-def input_demanda(sheet_name=None):
+def input_demanda(sheet_name=None, progress_callback=None):
     """
     Simplified demand processing: just read Excel files and return all columns.
     No FLUXO matching, no filtering - the Excel file already has all required info.
-    
+
     Args:
         sheet_name: optional sheet name to read from demand files (Geral, Sábado, Domingo)
-    
+        progress_callback: optional function(pct, message) to report progress (0-100)
+
     Returns:
         DataFrame with all columns from Excel files
     """
     # Clear previous errors
     limpar_erros()
-    
+
     # Just read the Excel files - all columns are already there
-    df_final = Processar_Demandas(sheet_name=sheet_name)
-    
+    df_final = Processar_Demandas(sheet_name=sheet_name, progress_callback=progress_callback)
+
     if df_final.empty:
         adicionar_erro("Nenhum dado foi processado. Verifique os arquivos MVM.", "ERRO")
         return pd.DataFrame()
-    
+
     # # Display summary for user validation
     # print(f"\n{'='*60}")
     # print(f"DADOS CARREGADOS: {len(df_final)} linhas processadas")
@@ -230,10 +231,13 @@ def input_demanda(sheet_name=None):
     # print(f"\nPrimeiras linhas:")
     # print(df_final.head(10).to_string())
     # print(f"\n{'='*60}\n")
-    
+
     # Save to Template.xlsx for further processing
     df_final.to_excel("Template.xlsx", index=False)
-    
+
+    if progress_callback:
+        progress_callback(100, "Arquivos MVM carregados")
+
     return df_final
 
 
@@ -363,10 +367,20 @@ tree_resumo = _ResumoTreeRouter(_resumo_tree_by_item)
 frame_bottom = Frame(frame_principal, bg="white")
 frame_bottom.pack(fill=BOTH, expand=True, padx=10, pady=(0, 0))
 
-# Loading label - position in data area
-loading_label = Label(frame_bottom, text="Processando... Por favor, aguarde.",
-                      font=("Arial", 14, "bold"), bg="#002855", fg="#FFCC00",
-                      relief="solid", borderwidth=2, padx=15, pady=8)
+# Loading indicator - position in data area (progress bar + percentage label)
+loading_frame = Frame(frame_bottom, bg="#002855", relief="solid", borderwidth=2, padx=15, pady=10)
+
+loading_label = Label(loading_frame, text="Processando... Por favor, aguarde.",
+                      font=("Arial", 14, "bold"), bg="#002855", fg="#FFCC00")
+loading_label.pack(pady=(0, 8))
+
+ttk.Style().configure("Saturacao.Horizontal.TProgressbar",
+                       troughcolor="#001C40", background="#FFCC00",
+                       bordercolor="#001C40", lightcolor="#FFCC00", darkcolor="#FFCC00")
+
+progress_bar = ttk.Progressbar(loading_frame, style="Saturacao.Horizontal.TProgressbar",
+                               orient=HORIZONTAL, length=400, mode='determinate', maximum=100)
+progress_bar.pack()
 
 frame_filters = Frame(frame_bottom, bg="#f0f0f0")
 frame_filters.pack(fill=X, pady=(5, 2))
@@ -393,44 +407,43 @@ style.map("Treeview.Heading", background=[('active', '#004080')])
 
 
 def atualizar():
-    # --- Start spinner ---
+    # --- Show progress bar ---
     start_loading()
 
     def processar():
         try:
             # Limpa erros anteriores antes de processar
             limpar_erros()
-            
+
             # Get selected sheet name from Flechinha dropdown (only if not empty)
             # selected_sheet = flechinha_var.get() if flechinha_var.get() else None
             selected_sheet = None
-            
+
             # Load data - simplified call, no parameters needed except sheet_name
-            df_final = input_demanda(sheet_name=selected_sheet)
-            
+            df_final = input_demanda(sheet_name=selected_sheet, progress_callback=_make_stage_callback(0, 15))
+
             if df_final.empty:
                 janela.after(0, lambda: messagebox.showerror("Erro", "Nenhum dado foi carregado. Verifique os arquivos MVM."))
-                loading_label.spinning = False
                 janela.after(0, lambda: finalizar_status("Erro: Nenhum dado carregado", "red"))
                 return
-            
+
             # Validate required columns exist
             required_cols = ['DESENHO', 'QTDE', 'VEÍCULO']
             missing_cols = [col for col in required_cols if col not in df_final.columns]
             if missing_cols:
                 error_msg = f"Colunas obrigatórias faltando: {', '.join(missing_cols)}"
                 janela.after(0, lambda: messagebox.showerror("Erro", error_msg))
-                loading_label.spinning = False
                 janela.after(0, lambda msg=error_msg: finalizar_status(f"Erro: {msg}", "red"))
                 return
-            
+
             # For now, use vehicle from first row as default (until we update completar_informacoes)
             # TODO: Update completar_informacoes to not require vehicle parameter
             default_veiculo = df_final['VEÍCULO'].iloc[0] if 'VEÍCULO' in df_final.columns and not df_final.empty else 1
-            
+
             # Process data with database mappings
             completar_informacoes(
-                tree, default_veiculo, tree_resumo, usar_manual=False
+                tree, default_veiculo, tree_resumo, usar_manual=False,
+                progress_callback=_make_stage_callback(15, 80)
             )
 
             global original_tree_data
@@ -463,8 +476,8 @@ def atualizar():
                 combo.set('')
 
             # Consolidate data
-            consolidar_dados(use_manual=False, manual_veiculo=None)
-            
+            consolidar_dados(use_manual=False, manual_veiculo=None, progress_callback=_make_stage_callback(80, 100))
+
             # Mostra erros/avisos se houver
             erros = obter_erros()
             if erros:
@@ -484,8 +497,7 @@ def atualizar():
                 else:
                     janela.after(0, lambda: show_temporary_message(janela, "Avisos de Processamento", mensagem, kind="info", timeout=10000))
 
-            # --- Stop spinner and show success ---
-            loading_label.spinning = False
+            # --- Show success ---
             janela.after(0, lambda: finalizar_status("Concluído com sucesso!", "#2e8b57"))
 
         except Exception as e:
@@ -509,41 +521,45 @@ def atualizar():
                     janela.after(0, lambda: show_temporary_message(janela, "Atenção - Problemas Detectados", mensagem, kind="warning", timeout=10000))
                 else:
                     janela.after(0, lambda: show_temporary_message(janela, "Avisos de Processamento", mensagem, kind="info", timeout=10000))
-            loading_label.spinning = False
             janela.after(0, lambda msg=error_msg: finalizar_status(f"Erro: {msg}", "red"))
 
     threading.Thread(target=processar, daemon=True).start()
 
 
+def update_progress(pct, message=None):
+    """Updates the progress bar and its label. Must be called on the main thread."""
+    pct = max(0, min(100, pct))
+    progress_bar['value'] = pct
+    loading_label.config(text=f"{message or 'Processando...'} ({int(pct)}%)", bg="#002855", fg="#FFCC00")
+
+
+def _make_stage_callback(start, end):
+    """Returns a progress_callback(local_pct, message) that maps a stage's own
+    0-100 progress into the [start, end] slice of the overall pipeline."""
+    def callback(local_pct, message=None):
+        global_pct = start + (end - start) * (max(0, min(100, local_pct)) / 100)
+        janela.after(0, lambda p=global_pct, m=message: update_progress(p, m))
+    return callback
+
+
 def start_loading():
-    spinner_chars = ['|', '/', '--', '\\']
-    loading_label.place(relx=0.5, rely=0.5, anchor='center')
-    loading_label.lift()
+    if not progress_bar.winfo_ismapped():
+        progress_bar.pack()
+    progress_bar['value'] = 0
+    loading_label.config(text="Processando... (0%)", bg="#002855", fg="#FFCC00")
+    loading_frame.place(relx=0.5, rely=0.5, anchor='center')
+    loading_frame.lift()
     janela.update_idletasks()
 
-    def spin():
-        i = 0
-        while getattr(loading_label, "spinning", False):
-            loading_label.config(text=f"Processando... {spinner_chars[i % len(spinner_chars)]}")
-            i += 1
-            janela.update_idletasks()
-            threading.Event().wait(0.1)  # short delay for animation
 
-    loading_label.spinning = True
-    threading.Thread(target=spin, daemon=True).start()
-
-  
 def finalizar_status(msg, color):
     """Atualiza o texto e esconde após 2 segundos"""
-    # Check if Flechinha was selected
-    # flechinha_selected = flechinha_var.get() != ''
-    
     if "sucesso" in msg.lower():
-        
-        loading_label.config(text=msg, fg="#FFCC00", bg="#2e8b57", relief="solid", borderwidth=2)
+        progress_bar['value'] = 100
+        loading_label.config(text=msg, fg="#FFCC00", bg="#2e8b57")
     else:
-        loading_label.config(text=msg, fg="#FFCC00", bg="#002855", relief="solid", borderwidth=2)
-    janela.after(2000, loading_label.place_forget)
+        loading_label.config(text=msg, fg="#FFCC00", bg="#002855")
+    janela.after(2000, loading_frame.place_forget)
 
 
 footer_frame = Frame(janela, bg="#002855", height=18)
@@ -565,10 +581,11 @@ footer_right.pack(side=RIGHT, fill=Y)
 # This runs after GUI is created so we can show progress in the loading_label
 
 def update_progress_callback(message):
-    """Callback to update the loading label with progress messages"""
+    """Callback to update the loading label with progress messages (no percentage available here)"""
+    progress_bar.pack_forget()
     loading_label.config(text=message, bg="#002855", fg="#FFCC00")
-    loading_label.place(relx=0.5, rely=0.5, anchor='center')
-    loading_label.lift()
+    loading_frame.place(relx=0.5, rely=0.5, anchor='center')
+    loading_frame.lift()
     janela.update_idletasks()
 
 def check_database_updates():
@@ -593,7 +610,7 @@ def check_database_updates():
             
     except Exception as e:
         print(f"⚠️ Aviso: Não foi possível verificar atualizações: {e}")
-        janela.after(0, lambda: loading_label.place_forget())
+        janela.after(0, lambda: loading_frame.place_forget())
 
 # Start update check in background thread
 threading.Thread(target=check_database_updates, daemon=True).start()

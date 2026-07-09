@@ -267,7 +267,7 @@ def normalize_sheet_name(desired_name, available_sheets):
     return None  # No match found
     
 
-def Processar_Demandas(pasta_demandas="MVM", sheet_name=None):
+def Processar_Demandas(pasta_demandas="MVM", sheet_name=None, progress_callback=None):
     """
     Reads Excel files from MVM folder and returns all columns as-is.
     No FLUXO matching, no filtering - just read and validate basic data quality.
@@ -291,10 +291,15 @@ def Processar_Demandas(pasta_demandas="MVM", sheet_name=None):
     lista_dfs = []
 
     # Percorre todos os arquivos na pasta de demandas
-    for nome_arquivo in os.listdir(caminho_pasta):
+    arquivos = os.listdir(caminho_pasta)
+    total_arquivos = len(arquivos) or 1
+
+    for i, nome_arquivo in enumerate(arquivos):
+        if progress_callback:
+            progress_callback((i / total_arquivos) * 70, f"Lendo {nome_arquivo}")
         caminho_completo_arquivo = os.path.join(caminho_pasta, nome_arquivo)
         nome_arquivo_lower = nome_arquivo.lower()
-        
+
         try:
             # Process Excel files with "saturação" and "mvm" in the name
             if nome_arquivo_lower.endswith((".xls", ".xlsx")) and ("saturação" in nome_arquivo_lower and "mvm" in nome_arquivo_lower) and not nome_arquivo_lower.startswith("~$"):
@@ -335,7 +340,10 @@ def Processar_Demandas(pasta_demandas="MVM", sheet_name=None):
     if not lista_dfs:
         adicionar_erro("Nenhum dado válido foi processado. Verifique os arquivos na pasta MVM.", "ERRO")
         return pd.DataFrame()
-    
+
+    if progress_callback:
+        progress_callback(75, "Consolidando arquivos lidos...")
+
     # Concatenate all DataFrames
     df_final = pd.concat(lista_dfs, ignore_index=True)
     # df_final = df.groupby(colums['AGRUPAMENTO']).agg({'QTDE': 'sum'}).reset_index()
@@ -379,7 +387,16 @@ def Processar_Demandas(pasta_demandas="MVM", sheet_name=None):
                 except (ValueError, TypeError):
                     return s
             df_final[col] = df_final[col].apply(_clean_code)
-    
+
+    # Map COD IMS (falling back to COD FORNECEDOR) -> 'ESTADO' using
+    # BD/Transportadora.xlsx sheet 'Fluxos'
+    df_final['ESTADO'] = df_final.apply(
+        lambda row: mapear_estado(row.get('COD IMS'), row.get('COD FORNECEDOR')), axis=1
+    )
+
+    if progress_callback:
+        progress_callback(90, "Mapeando veículos...")
+
     # --- CONVERT VEHICLE NAMES TO CODES ---
     # Load vehicle mapping from VEÍCULOS.xlsx
     if 'VEÍCULO' in df_final.columns:
@@ -586,6 +603,62 @@ def mapear_transportador(razao_social):
     # No match in BD/Transportadora.xlsx: keep the original name as-is
     return original
 
+
+def _load_fluxos_estado_mapping():
+    """
+    Loads the 'Codigo IMS' -> 'ESTADO' mapping from BD/Transportadora.xlsx
+    (sheet 'Fluxos'). The 'Codigo IMS' column holds either the IMS code or,
+    for some rows, the COD FORNECEDOR value instead - both are indexed under
+    the same normalized key so lookups can try either code.
+    """
+    caminho = os.path.join(caminho_bd, "Transportadora.xlsx")
+    if not os.path.exists(caminho):
+        return {}
+
+    try:
+        df_fluxos = pd.read_excel(caminho, sheet_name='Fluxos')
+    except Exception as e:
+        print(f"[WARN] Could not read Transportadora.xlsx (Fluxos): {e}")
+        return {}
+
+    if 'Codigo IMS' not in df_fluxos.columns or 'ESTADO' not in df_fluxos.columns:
+        return {}
+
+    # Drop rows without a usable ESTADO before deduplicating so a blank-ESTADO
+    # duplicate never shadows a valid one for the same code.
+    df_validos = df_fluxos[df_fluxos['ESTADO'].notna() & (df_fluxos['ESTADO'].astype(str).str.strip() != '')]
+
+    mapeamento = {}
+    for _, row in df_validos.iterrows():
+        chave = _codigo_principal(row.get('Codigo IMS'))
+        if chave and chave not in mapeamento:
+            mapeamento[chave] = str(row.get('ESTADO')).strip()
+
+    return mapeamento
+
+
+_FLUXOS_ESTADO_MAPEAMENTO = None
+
+
+def mapear_estado(cod_ims, cod_fornecedor):
+    """Maps COD IMS (falling back to COD FORNECEDOR) to the 'ESTADO' value from
+    BD/Transportadora.xlsx sheet 'Fluxos'."""
+    global _FLUXOS_ESTADO_MAPEAMENTO
+    if _FLUXOS_ESTADO_MAPEAMENTO is None:
+        _FLUXOS_ESTADO_MAPEAMENTO = _load_fluxos_estado_mapping()
+
+    if not _FLUXOS_ESTADO_MAPEAMENTO:
+        return ''
+
+    for campo in (cod_ims, cod_fornecedor):
+        candidatos = _normalizar_codigos_campo(campo)
+        for codigo in candidatos:
+            chave = _codigo_principal(codigo)
+            if chave and chave in _FLUXOS_ESTADO_MAPEAMENTO:
+                return _FLUXOS_ESTADO_MAPEAMENTO[chave]
+
+    return ''
+
 # Exemplo de como chamar a função
 # df_processado = Processar_Demandas(cod_destino="BR01")
 # print(df_processado)
@@ -720,7 +793,11 @@ def calcular_empilhamento(df_saturacao, db_empilhamento):
 
 
 
-def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_BD = caminho_bd):
+def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_BD = caminho_bd, progress_callback=None):
+
+    def _progress(pct, message=None):
+        if progress_callback:
+            progress_callback(pct, message)
 
     def split_key_logic(code):
         """
@@ -739,6 +816,8 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
             # Otherwise, take the original part (index 0)
             return parts[0].strip()
     try:
+
+        _progress(0, "Iniciando processamento...")
 
         # === Clear debug info at the start of processing ===
         clear_debug_info()
@@ -774,8 +853,9 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
                 except (ValueError, TypeError):
                     return s
             template['COD FORNECEDOR'] = template['COD FORNECEDOR'].apply(_clean_cod_forn_template)
-        
-        
+
+        _progress(5, "Localizando bases de dados...")
+
         # Use pattern matching to find latest dated files, with fallback to non-dated versions
         BD_PN = get_latest_file(
             os.path.join(caminho_base, caminho_BD, "BD_CADASTRO_PN_*.xlsx"),
@@ -823,7 +903,9 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
         db_empilhamento = db_empilhamento.rename(columns={'CÓD. FORNECEDOR': 'COD FORNECEDOR'})
 
         db_efi = pd.read_excel(db_efi,sheet_name='BD')
-        
+
+        _progress(20, "Bases de dados carregadas...")
+
         # --- Normalização de tipos ---
         db_PN['DESENHO ATUALIZAÇÃO'] = pd.to_datetime(db_PN['DESENHO ATUALIZAÇÃO'], errors='coerce')
         db_MDR['VOLUME'] = pd.to_numeric(db_MDR['VOLUME'], errors='coerce')
@@ -936,7 +1018,7 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
         
         mapa_peso_max = db_veiculos.set_index('COD VEICULO')['PESO MAXIMO']
 
-       
+        _progress(35, "Mapeamentos de fornecedores criados...")
 
         # Passo 1: primeiro trazer MDR pelo DESENHO, para podermos montar a KEY
         # Filter out nan MDR values and use most recent (already sorted by DESENHO ATUALIZAÇÃO)
@@ -1305,17 +1387,21 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
         if 'TRANSPORTADOR' not in template.columns:
             template['TRANSPORTADOR'] = ''
 
+        if 'ESTADO' not in template.columns:
+            template['ESTADO'] = ''
+
         template = template[['AGRUPAMENTO', 'DATA COLETA', 'COD IMS','COD FORNECEDOR', 'FORNECEDOR', 'DESENHO', 'QTDE','PLANTA', 'DESCRIÇÃO MATERIAL',
                              'MDR', 'DESCRIÇÃO DA EMBALAGEM', 'QME', 'QTD EMBALAGENS', 'TIPO SATURACAO',
-                             'VEÍCULO', 'M³', 'PESO MAT', 'PESO MDR', 'PESO TOTAL', 'PESO_MAXIMO', 'TRANSPORTADOR']]
+                             'VEÍCULO', 'M³', 'PESO MAT', 'PESO MDR', 'PESO TOTAL', 'PESO_MAXIMO', 'TRANSPORTADOR', 'ESTADO']]
         
         # --- Remove duplicates BEFORE calculations ---
         # Deduplicate after enrichment but before saturação calculations
         # This ensures all calculations (volume, peso, ocupação) are done on clean data
        
         template = template.drop_duplicates(subset=['AGRUPAMENTO', 'DATA COLETA', 'COD FORNECEDOR', 'PLANTA', 'DESENHO', 'QTDE', 'VEÍCULO', 'TIPO SATURACAO']).reset_index(drop=True)
-    
-       
+
+        _progress(55, "Calculando saturação...")
+
         # --- Construção da aba Saturação ---
         # Group by COD FLUXO (unique per fluxo row in FLUXO.xlsx) so each fluxo is
         # calculated independently — quantities from different fluxos are never summed.
@@ -1576,6 +1662,7 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
         for item in resumo_dados:
             tree_resumo.insert("", END, values=item)
 
+        _progress(70, "Preenchendo tabela...")
 
         # --- Atualiza TreeView (Tkinter) with deduplicated data ---
         tree.delete(*tree.get_children())
@@ -1611,8 +1698,16 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
             tree.heading(col, text=col)
             width = column_widths.get(col, 90)  # Default 90 if not specified
             tree.column(col, width=width, anchor="center", stretch=False)
-        for _, row in template.iterrows():
+
+        total_rows = len(template)
+        update_every = max(1, total_rows // 20)  # throttle to ~20 UI updates
+        for i, (_, row) in enumerate(template.iterrows()):
             tree.insert("", END, values=list(row))
+            if i % update_every == 0:
+                _progress(70 + (i / total_rows) * 20 if total_rows else 90,
+                           f"Preenchendo tabela... {i + 1}/{total_rows}")
+
+        _progress(90, "Salvando arquivo VIAJANTE...")
 
         # --- Second deduplication check before Excel write ---
         # Safety check in case any operations after calculations reintroduced duplicates
@@ -1713,13 +1808,22 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
         # === Print debug summary at the end of processing ===
         print_debug_summary()
 
+        _progress(100, "Informações completadas")
+
     except Exception as e:
         adicionar_erro(f"Erro crítico ao processar informações: {str(e)}", "ERRO")
         print(f"Erro: {e}")
         traceback.print_exc()
 
 
-def consolidar_dados(use_manual=False, manual_veiculo=None):
+def consolidar_dados(use_manual=False, manual_veiculo=None, progress_callback=None):
+
+    def _progress(pct, message=None):
+        if progress_callback:
+            progress_callback(pct, message)
+
+    _progress(0, "Consolidando dados...")
+
     template = pd.read_excel('VIAJANTE.xlsx', sheet_name='Template Completo')
 
     # Filtra linhas com quantidade válida e prepara as colunas
@@ -1734,6 +1838,8 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
         template['PLANTA'] = ""
     if 'TRANSPORTADOR' not in template.columns:
         template['TRANSPORTADOR'] = ""
+    if 'ESTADO' not in template.columns:
+        template['ESTADO'] = ""
 
     # Clean up COD FORNECEDOR - remove .0 suffix before converting to string
     template['COD FORNECEDOR'] = template['COD FORNECEDOR'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
@@ -1804,9 +1910,15 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
         template[col] = template[col].fillna('')
 
     grouped = template.groupby(group_cols)
-    
-    
-    for name, group in grouped:
+
+    _progress(10, "Agrupando rotas...")
+    total_grupos = grouped.ngroups
+    update_every_grupo = max(1, total_grupos // 20)  # throttle to ~20 UI updates
+
+    for i, (name, group) in enumerate(grouped):
+        if i % update_every_grupo == 0:
+            _progress(10 + (i / total_grupos) * 70 if total_grupos else 80,
+                       f"Consolidando rotas... {i + 1}/{total_grupos}")
         # name is a tuple matching group_cols
         group_dict = dict(zip(group_cols, name))
         
@@ -1892,6 +2004,7 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
         ref_fornecedor_name = group['FORNECEDOR'].dropna().iloc[0] if not group['FORNECEDOR'].dropna().empty else ''
         ref_plant = group['PLANTA'].dropna().iloc[0] if not group['PLANTA'].dropna().empty else ''
         ref_transportador = group['TRANSPORTADOR'].dropna().iloc[0] if 'TRANSPORTADOR' in group.columns and not group['TRANSPORTADOR'].dropna().empty else ''
+        ref_estado = group['ESTADO'].dropna().iloc[0] if 'ESTADO' in group.columns and not group['ESTADO'].dropna().empty else ''
 
         # Line Haul / Milk Run groups are named "Line Haul" in FORNECEDOR to match the BI
         if is_line_haul_group:
@@ -1911,14 +2024,16 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
             'Embalagens': int(embalagens_total),
             'APURAÇÃO MDR': perc_mdr,
             'PLANTA': ref_plant,
-            'TRANSPORTADOR': ref_transportador
+            'TRANSPORTADOR': ref_transportador,
+            'ESTADO': ref_estado
         })
 
     df_volume = pd.DataFrame(dados_volume)
     df_volume_zeros = df_volume[df_volume[ 'SATURAÇÃO TOTAL' ] == 0 ]
     df_volume = df_volume[df_volume[ 'SATURAÇÃO TOTAL' ] > 0]
-   
-    
+
+    _progress(85, "Salvando Saturação Realizado.xlsx...")
+
 # --- Save with blue header formatting and auto-width columns ---
     with pd.ExcelWriter('Saturação Realizado.xlsx', engine='openpyxl') as writer:
 
@@ -1960,6 +2075,8 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
                 header_cell.fill = header_fill
                 header_cell.font = header_font
                 header_cell.alignment = header_align
+
+    _progress(100, "Consolidação concluída")
     #tree = ttk.Treeview()
     #tree_resumo = ttk.Treeview()
 #completar_informacoes(tree,3, tree_resumo)
