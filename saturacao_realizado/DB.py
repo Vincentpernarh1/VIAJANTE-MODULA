@@ -1701,8 +1701,8 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
 
         total_rows = len(template)
         update_every = max(1, total_rows // 20)  # throttle to ~20 UI updates
-        for i, (_, row) in enumerate(template.iterrows()):
-            tree.insert("", END, values=list(row))
+        for i, row in enumerate(template.itertuples(index=False, name=None)):
+            tree.insert("", END, values=row)
             if i % update_every == 0:
                 _progress(70 + (i / total_rows) * 20 if total_rows else 90,
                            f"Preenchendo tabela... {i + 1}/{total_rows}")

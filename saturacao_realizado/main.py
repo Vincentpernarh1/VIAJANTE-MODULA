@@ -408,6 +408,7 @@ style.map("Treeview.Heading", background=[('active', '#004080')])
 
 def atualizar():
     # --- Show progress bar ---
+    btn_atualizar.config(state="disabled")
     start_loading()
 
     def processar():
@@ -523,14 +524,20 @@ def atualizar():
                     janela.after(0, lambda: show_temporary_message(janela, "Avisos de Processamento", mensagem, kind="info", timeout=10000))
             janela.after(0, lambda msg=error_msg: finalizar_status(f"Erro: {msg}", "red"))
 
-    threading.Thread(target=processar, daemon=True).start()
+    # Run synchronously on the main thread (Tkinter/Tcl widget calls from a
+    # background thread contend with the mainloop and can stall near-indefinitely
+    # at scale). janela.after(...) lets the initial 0% paint flush before processar() runs.
+    janela.after(10, processar)
 
 
 def update_progress(pct, message=None):
-    """Updates the progress bar and its label. Must be called on the main thread."""
+    """Updates the progress bar and its label, and forces an immediate repaint
+    (update_idletasks, not update) so the change is visible mid-synchronous-run
+    without processing input events that could cause reentrancy."""
     pct = max(0, min(100, pct))
     progress_bar['value'] = pct
     loading_label.config(text=f"{message or 'Processando...'} ({int(pct)}%)", bg="#002855", fg="#FFCC00")
+    janela.update_idletasks()
 
 
 def _make_stage_callback(start, end):
@@ -538,7 +545,7 @@ def _make_stage_callback(start, end):
     0-100 progress into the [start, end] slice of the overall pipeline."""
     def callback(local_pct, message=None):
         global_pct = start + (end - start) * (max(0, min(100, local_pct)) / 100)
-        janela.after(0, lambda p=global_pct, m=message: update_progress(p, m))
+        update_progress(global_pct, message)
     return callback
 
 
@@ -559,6 +566,7 @@ def finalizar_status(msg, color):
         loading_label.config(text=msg, fg="#FFCC00", bg="#2e8b57")
     else:
         loading_label.config(text=msg, fg="#FFCC00", bg="#002855")
+    btn_atualizar.config(state="normal")
     janela.after(2000, loading_frame.place_forget)
 
 
