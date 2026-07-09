@@ -315,7 +315,14 @@ def Processar_Demandas(pasta_demandas="MVM", sheet_name=None):
                 # Standardize column name: VEICULO -> VEÍCULO if needed
                 if 'VEICULO' in df_temp.columns and 'VEÍCULO' not in df_temp.columns:
                     df_temp.rename(columns={'VEICULO': 'VEÍCULO'}, inplace=True)
-                
+
+                # Map 'Razão Social Transportadora' -> 'TRANSPORTADOR' using BD/Transportadora.xlsx
+                col_razao_social = _encontrar_coluna(df_temp, ['TRANSPORTADORA'])
+                if col_razao_social:
+                    df_temp['TRANSPORTADOR'] = df_temp[col_razao_social].apply(mapear_transportador)
+                else:
+                    df_temp['TRANSPORTADOR'] = ''
+
                 # Add to list for concatenation
                 lista_dfs.append(df_temp)
                 
@@ -495,8 +502,89 @@ def _load_vehicle_mapping():
     for k, v in _FALLBACK_VEICULOS.items():
         fallback_with_uppercase[k] = v
         fallback_with_uppercase[k.upper()] = v
-    
+
     return fallback_with_uppercase
+
+
+def _encontrar_coluna(df, tokens):
+    """Finds a column whose accent/case-insensitive name contains all given tokens."""
+    def remove_accents(text):
+        nfd = unicodedata.normalize('NFD', str(text))
+        return ''.join(c for c in nfd if unicodedata.category(c) != 'Mn')
+
+    for col in df.columns:
+        normalizado = remove_accents(col).upper()
+        if all(token in normalizado for token in tokens):
+            return col
+    return None
+
+
+def _normalizar_transportadora(valor):
+    if pd.isna(valor):
+        return ''
+    texto = str(valor).strip().upper()
+    texto = re.sub(r'\*+$', '', texto).strip()
+    texto = re.sub(r'\s+', ' ', texto)
+    return texto
+
+
+def _load_transportador_mapping():
+    """
+    Loads the 'Razão Social Transportadora' -> 'Transportador' mapping from
+    BD/Transportadora.xlsx (sheet 'Transportadora'). Column A holds raw carrier
+    name variants (some truncated with a trailing '*'), column B holds the
+    canonical short name used by the BI. Sorted longest-key-first so the most
+    specific match wins when matching by substring containment.
+    """
+    caminho = os.path.join(caminho_bd, "Transportadora.xlsx")
+    if not os.path.exists(caminho):
+        return []
+
+    try:
+        df_transp = pd.read_excel(caminho, sheet_name='Transportadora')
+    except Exception as e:
+        print(f"[WARN] Could not read Transportadora.xlsx: {e}")
+        return []
+
+    if df_transp.shape[1] < 2:
+        return []
+
+    col_razao, col_transportador = df_transp.columns[0], df_transp.columns[1]
+
+    mapeamento = []
+    for _, row in df_transp.iterrows():
+        chave = _normalizar_transportadora(row.get(col_razao))
+        if chave:
+            mapeamento.append((chave, row.get(col_transportador)))
+
+    mapeamento.sort(key=lambda item: len(item[0]), reverse=True)
+    return mapeamento
+
+
+_TRANSPORTADOR_MAPEAMENTO = None
+
+
+def mapear_transportador(razao_social):
+    """Maps a raw 'Razão Social Transportadora' value to its canonical 'Transportador' name."""
+    global _TRANSPORTADOR_MAPEAMENTO
+    if _TRANSPORTADOR_MAPEAMENTO is None:
+        _TRANSPORTADOR_MAPEAMENTO = _load_transportador_mapping()
+
+    if pd.isna(razao_social):
+        return ''
+    original = str(razao_social).strip()
+    if not original:
+        return ''
+    chave_raw = _normalizar_transportadora(original)
+
+    for chave_mapa, valor in _TRANSPORTADOR_MAPEAMENTO:
+        if chave_mapa in chave_raw or chave_raw in chave_mapa:
+            if pd.notna(valor) and str(valor).strip():
+                return str(valor).strip()
+            return original
+
+    # No match in BD/Transportadora.xlsx: keep the original name as-is
+    return original
 
 # Exemplo de como chamar a função
 # df_processado = Processar_Demandas(cod_destino="BR01")
@@ -1214,9 +1302,12 @@ def completar_informacoes(tree, veiculo, tree_resumo,usar_manual=False,caminho_B
         if 'DATA COLETA' not in template.columns:
             template['DATA COLETA'] = None
 
+        if 'TRANSPORTADOR' not in template.columns:
+            template['TRANSPORTADOR'] = ''
+
         template = template[['AGRUPAMENTO', 'DATA COLETA', 'COD IMS','COD FORNECEDOR', 'FORNECEDOR', 'DESENHO', 'QTDE','PLANTA', 'DESCRIÇÃO MATERIAL',
                              'MDR', 'DESCRIÇÃO DA EMBALAGEM', 'QME', 'QTD EMBALAGENS', 'TIPO SATURACAO',
-                             'VEÍCULO', 'M³', 'PESO MAT', 'PESO MDR', 'PESO TOTAL', 'PESO_MAXIMO']]
+                             'VEÍCULO', 'M³', 'PESO MAT', 'PESO MDR', 'PESO TOTAL', 'PESO_MAXIMO', 'TRANSPORTADOR']]
         
         # --- Remove duplicates BEFORE calculations ---
         # Deduplicate after enrichment but before saturação calculations
@@ -1641,7 +1732,9 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
         template['DATA COLETA'] = ""
     if 'PLANTA' not in template.columns:
         template['PLANTA'] = ""
-    
+    if 'TRANSPORTADOR' not in template.columns:
+        template['TRANSPORTADOR'] = ""
+
     # Clean up COD FORNECEDOR - remove .0 suffix before converting to string
     template['COD FORNECEDOR'] = template['COD FORNECEDOR'].astype(str).str.replace(r'\.0$', '', regex=True).str.strip()
     
@@ -1725,29 +1818,32 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
         use_volume_saturation_for_group = True # Default
         tipo_saturacao_for_output = 'VOLUME'
 
-        # Priority 1: Check for LINEHAUL rule (if multiple rows and FLW is LINEHAUL, force VOLUME)
-        if 'FLW' in group.columns and len(group) > 1:
-            print("Determine type for line haul or more")
-            if group['FLW'].astype(str).str.strip().str.upper().eq('LINEHAUL').any():
-                use_volume_saturation_for_group = True
-                tipo_saturacao_for_output = 'VOLUME'
-            else:
-                # If multiple rows, but not LINEHAUL: "other remais as the they are"
-                # Determine based on the most frequent TIPO SATURACAO in the group
-                if 'TIPO SATURACAO' in group.columns and not group['TIPO SATURACAO'].dropna().empty:
-                    most_common_tipo = group['TIPO SATURACAO'].value_counts().idxmax()
-                    if 'PESO' in str(most_common_tipo).upper().strip():
-                        use_volume_saturation_for_group = False
-                        tipo_saturacao_for_output = 'PESO'
-                    else: # Default to VOLUME for other cases (e.g., if most_common_tipo is 'VOLUME' or unrecognized)
-                        use_volume_saturation_for_group = True
-                        tipo_saturacao_for_output = 'VOLUME'
-                # If TIPO SATURACAO column is not present or all NaN/empty, default to VOLUME
-                else:
+        # Line Haul / Milk Run groups: a consolidated group (same AGRUPAMENTO + DATA
+        # COLETA + VEÍCULO) that bundles more than one distinct supplier is, by
+        # definition, a Line Haul / Milk Run route. Always saturated by VOLUME, and
+        # their FORNECEDOR is overwritten below to "Line Haul" to match the BI naming.
+        cod_fornecedor_validos = group['COD FORNECEDOR'].astype(str).str.strip()
+        cod_fornecedor_validos = cod_fornecedor_validos[~cod_fornecedor_validos.isin(['', '0', 'nan', 'None'])]
+        is_line_haul_group = cod_fornecedor_validos.nunique() > 1
+
+        if is_line_haul_group:
+            use_volume_saturation_for_group = True
+            tipo_saturacao_for_output = 'VOLUME'
+        elif len(group) > 1:
+            # Multiple rows, not Line Haul/Milk Run: determine based on the most frequent TIPO SATURACAO
+            if 'TIPO SATURACAO' in group.columns and not group['TIPO SATURACAO'].dropna().empty:
+                most_common_tipo = group['TIPO SATURACAO'].value_counts().idxmax()
+                if 'PESO' in str(most_common_tipo).upper().strip():
+                    use_volume_saturation_for_group = False
+                    tipo_saturacao_for_output = 'PESO'
+                else: # Default to VOLUME for other cases (e.g., if most_common_tipo is 'VOLUME' or unrecognized)
                     use_volume_saturation_for_group = True
                     tipo_saturacao_for_output = 'VOLUME'
-        else: # Group has 1 row or 'FLW' column not present: "other remais as the they are"
-            # Determine based on the TIPO SATURACAO of the single row or the first row if FLW is not relevant
+            # If TIPO SATURACAO column is not present or all NaN/empty, default to VOLUME
+            else:
+                use_volume_saturation_for_group = True
+                tipo_saturacao_for_output = 'VOLUME'
+        else: # Single row: use its own TIPO SATURACAO
             if 'TIPO SATURACAO' in group.columns and not group['TIPO SATURACAO'].dropna().empty:
                 single_row_tipo = group['TIPO SATURACAO'].dropna().iloc[0] # Take the first non-null
                 if 'PESO' in str(single_row_tipo).upper().strip():
@@ -1795,7 +1891,11 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
         ref_cod_fornecedor = group['COD FORNECEDOR'].dropna().iloc[0] if not group['COD FORNECEDOR'].dropna().empty else ''
         ref_fornecedor_name = group['FORNECEDOR'].dropna().iloc[0] if not group['FORNECEDOR'].dropna().empty else ''
         ref_plant = group['PLANTA'].dropna().iloc[0] if not group['PLANTA'].dropna().empty else ''
-        
+        ref_transportador = group['TRANSPORTADOR'].dropna().iloc[0] if 'TRANSPORTADOR' in group.columns and not group['TRANSPORTADOR'].dropna().empty else ''
+
+        # Line Haul / Milk Run groups are named "Line Haul" in FORNECEDOR to match the BI
+        if is_line_haul_group:
+            ref_fornecedor_name = 'Line Haul'
 
         dados_volume.append({
             'AGRUPAMENTO': group_dict.get('AGRUPAMENTO', ''),
@@ -1810,7 +1910,8 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
             'PESO': round(peso_total, 1),
             'Embalagens': int(embalagens_total),
             'APURAÇÃO MDR': perc_mdr,
-            'PLANTA': ref_plant
+            'PLANTA': ref_plant,
+            'TRANSPORTADOR': ref_transportador
         })
 
     df_volume = pd.DataFrame(dados_volume)
@@ -1819,7 +1920,7 @@ def consolidar_dados(use_manual=False, manual_veiculo=None):
    
     
 # --- Save with blue header formatting and auto-width columns ---
-    with pd.ExcelWriter('Volume_por_rota.xlsx', engine='openpyxl') as writer:
+    with pd.ExcelWriter('Saturação Realizado.xlsx', engine='openpyxl') as writer:
 
         df_volume.to_excel(writer, sheet_name='Volume por Rota', index=False)
         df_volume_zeros.to_excel(writer, sheet_name='Saturação Nulos', index=False)
