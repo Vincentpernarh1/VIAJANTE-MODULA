@@ -3,7 +3,7 @@ from tkinter import ttk
 from tkinter import Canvas
 from tkinter import messagebox
 from PIL import Image, ImageTk
-from DB import completar_informacoes, consolidar_dados, Processar_Demandas, limpar_erros, obter_erros, adicionar_erro, calcular_saturacao_manual, exportar_saturacao_manual
+from DB import completar_informacoes, consolidar_dados, Processar_Demandas, limpar_erros, obter_erros, adicionar_erro, calcular_saturacao_manual, exportar_saturacao_manual, desenhar_caminhoes
 import pandas as pd
 import re
 import os
@@ -843,9 +843,8 @@ btn_manual_limpar = ttk.Button(frame_manual_header, text="Limpar", style="Modern
                                 command=lambda: limpar_manual())
 btn_manual_limpar.pack(side=RIGHT, padx=5)
 
-btn_manual_calcular = ttk.Button(frame_manual_header, text="Calcular", style="Highlight.TButton",
-                                  command=lambda: calcular_manual())
-btn_manual_calcular.pack(side=RIGHT, padx=5)
+# No dedicated "Calcular" button here anymore — the top "Calcular" button
+# (btn_atualizar) drives this flow too, based on Tipo de Saturação. See atualizar().
 
 # --- Scrollable input grid (Fornecedor/IMS, PN, Quantidade) ---
 # Input grid and results share a resizable vertical split (drag the sash to
@@ -1258,8 +1257,11 @@ def limpar_manual():
 
 
 def calcular_manual():
-    global manual_last_template, manual_last_resumo
-
+    """Ad-hoc PN saturation flow. Invoked from atualizar() (the top "Calcular"
+    button) when Tipo de Saturação is set, so it shares that button's spinner
+    (start_loading/finalizar_status) and runs off the UI thread like the batch
+    flow does.
+    """
     cod = veiculo_var.get()
     if not cod:
         messagebox.showwarning("Veículo não selecionado", "Selecione um tipo de veículo antes de calcular.")
@@ -1282,40 +1284,46 @@ def calcular_manual():
         messagebox.showinfo("Nada para calcular", "Informe ao menos uma linha com PN e Quantidade.")
         return
 
-    manual_status_label.config(text="Calculando...")
-    janela.update_idletasks()
+    start_loading()
 
-    try:
-        template, resumo = calcular_saturacao_manual(itens, int(cod), tipo_saturacao_var.get().upper())
-    except Exception as e:
-        manual_status_label.config(text="")
-        messagebox.showerror("Erro no cálculo", str(e))
-        return
+    def processar():
+        global manual_last_template, manual_last_resumo
+        try:
+            template, resumo = calcular_saturacao_manual(itens, int(cod), tipo_saturacao_var.get().upper())
+        except Exception as e:
+            error_msg = str(e)
+            loading_label.spinning = False
+            janela.after(0, lambda: finalizar_status(f"Erro: {error_msg}", "red"))
+            janela.after(0, lambda: messagebox.showerror("Erro no cálculo", error_msg))
+            return
 
-    manual_last_template = template
-    manual_last_resumo = resumo
+        manual_last_template = template
+        manual_last_resumo = resumo
 
-    display_cols = ['COD FORNECEDOR', 'FORNECEDOR', 'DESENHO', 'QTDE', 'DESCRIÇÃO MATERIAL', 'MDR',
-                     'DESCRIÇÃO DA EMBALAGEM', 'QME', 'QTD EMBALAGENS', 'M³', 'PESO MAT', 'PESO MDR',
-                     'PESO TOTAL', 'SAT VOLUME (%)', 'SAT PESO (%)']
-    display_cols = [c for c in display_cols if c in template.columns]
+        display_cols = ['COD FORNECEDOR', 'FORNECEDOR', 'DESENHO', 'QTDE', 'DESCRIÇÃO MATERIAL', 'MDR',
+                         'DESCRIÇÃO DA EMBALAGEM', 'QME', 'QTD EMBALAGENS', 'M³', 'PESO MAT', 'PESO MDR',
+                         'PESO TOTAL', 'SAT VOLUME (%)', 'SAT PESO (%)']
+        display_cols = [c for c in display_cols if c in template.columns]
 
-    tree_manual.delete(*tree_manual.get_children())
-    tree_manual["columns"] = display_cols
-    tree_manual["show"] = "headings"
-    for col in display_cols:
-        tree_manual.heading(col, text=col)
-        tree_manual.column(col, width=110, anchor="center", stretch=False)
-    for _, row in template[display_cols].iterrows():
-        tree_manual.insert("", END, values=list(row))
+        tree_manual.delete(*tree_manual.get_children())
+        tree_manual["columns"] = display_cols
+        tree_manual["show"] = "headings"
+        for col in display_cols:
+            tree_manual.heading(col, text=col)
+            tree_manual.column(col, width=110, anchor="center", stretch=False)
+        for _, row in template[display_cols].iterrows():
+            tree_manual.insert("", END, values=list(row))
 
-    resumo_texto = (
-        f"Ocupação: {resumo['ocupacao']:.2f}%  |  Veículos: {resumo['qtd_veiculos']}  |  "
-        f"Volume: {resumo['volume']:.1f} m³  |  Peso: {resumo['peso']:.1f} kg  |  "
-        f"Embalagens: {int(resumo['embalagens'])}"
-    )
-    manual_status_label.config(text=resumo_texto)
-    atualizar_tree_resumo(resumo)
+        # Ocupação/Veículos/Volume/Peso/Embalagens already show in tree_resumo
+        # (top-right panel) via atualizar_tree_resumo below, so no separate
+        # status text here.
+        atualizar_tree_resumo(resumo)
+        desenhar_caminhoes(canvas_caminhoes, resumo['ocupacao'], caminhao_img)
+
+        loading_label.spinning = False
+        janela.after(0, lambda: finalizar_status("Concluído com sucesso!", "#2e8b57"))
+
+    threading.Thread(target=processar, daemon=True).start()
 
 
 def exportar_manual():
@@ -1333,6 +1341,12 @@ def exportar_manual():
 
 
 def atualizar():
+    # Tipo de Saturação set: this button drives the ad-hoc PN calculator
+    # instead of the normal demand-based batch flow.
+    if tipo_saturacao_var.get():
+        calcular_manual()
+        return
+
     # Leaving the ad-hoc PN calculator, if it was open, and back to the
     # normal demand-based batch table.
     mostrar_modo_batch()
