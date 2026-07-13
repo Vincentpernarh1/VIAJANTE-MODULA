@@ -2061,6 +2061,15 @@ def calcular_saturacao_manual(itens, veiculo_cod, tipo_saturacao='', caminho_BD=
         usar_manual=True, veiculo=int(veiculo_cod)
     )
 
+    # calcular_saturacao() always sums SAT VOLUME (%) into ocupacao, the same
+    # convention consolidar_dados() uses for the batch summary. Here the user
+    # explicitly picks Volume or Peso for this ad-hoc check, so honor it —
+    # same branch consolidar_dados() uses per-rota (SAT VOLUME vs SAT PESO).
+    if str(tipo_saturacao).upper().strip() == 'PESO':
+        template_calc = template[template['INCLUDE_IN_CALC']] if 'INCLUDE_IN_CALC' in template.columns else template
+        ocupacao = template_calc['SAT PESO (%)'].sum()
+        qtd_veiculos = ceil(ocupacao / 100)
+
     resumo = {
         'ocupacao': ocupacao,
         'qtd_veiculos': qtd_veiculos,

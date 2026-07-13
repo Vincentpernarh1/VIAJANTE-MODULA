@@ -906,15 +906,20 @@ manual_grid_canvas.bind("<MouseWheel>", _on_manual_mousewheel)
 manual_grid_inner.bind("<MouseWheel>", _on_manual_mousewheel)
 
 # Column 0 is a row-number "gutter" used purely for row selection (click,
-# Ctrl+click, Shift+click), like clicking row numbers in Excel.
+# Ctrl+click, Shift+click), like clicking row numbers in Excel. Columns 1-3
+# headers select the whole column below them (click, or drag across headers
+# to span several columns), same idea applied to columns instead of rows.
 Label(manual_grid_inner, text="#", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
       width=3, relief="ridge").grid(row=0, column=0, sticky='ew')
-Label(manual_grid_inner, text="Fornecedor / IMS", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
-      width=18, relief="ridge").grid(row=0, column=1, sticky='ew')
-Label(manual_grid_inner, text="PN (Desenho)", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
-      width=18, relief="ridge").grid(row=0, column=2, sticky='ew')
-Label(manual_grid_inner, text="Quantidade", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
-      width=14, relief="ridge").grid(row=0, column=3, sticky='ew')
+header_ims = Label(manual_grid_inner, text="Fornecedor / IMS", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
+                    width=18, relief="ridge", cursor="hand2")
+header_ims.grid(row=0, column=1, sticky='ew')
+header_pn = Label(manual_grid_inner, text="PN (Desenho)", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
+                   width=18, relief="ridge", cursor="hand2")
+header_pn.grid(row=0, column=2, sticky='ew')
+header_qtde = Label(manual_grid_inner, text="Quantidade", font=("Arial", 9, "bold"), bg="#FFCC00", fg="#002855",
+                     width=14, relief="ridge", cursor="hand2")
+header_qtde.grid(row=0, column=3, sticky='ew')
 
 manual_grid_inner.grid_columnconfigure(0, weight=0)
 manual_grid_inner.grid_columnconfigure(1, weight=1)
@@ -923,8 +928,21 @@ manual_grid_inner.grid_columnconfigure(3, weight=1)
 
 manual_rows = []  # list of dicts: {'selector': Label, 'ims': Entry, 'pn': Entry, 'qtde': Entry}
 MANUAL_COL_KEYS = ['ims', 'pn', 'qtde']
+manual_headers = [header_ims, header_pn, header_qtde]
 manual_selected_rows = set()
 manual_last_clicked_row = [None]
+
+# Cell/column range selection (separate from row selection above): click+drag
+# over entry cells selects a rectangular range; click/drag over a column
+# header selects whole columns. Delete then clears whatever is selected here.
+manual_selected_cells = set()  # set of (row_idx, col_idx), col_idx indexes MANUAL_COL_KEYS
+manual_cell_anchor = [None]
+manual_widget_cell = {}  # id(entry) -> (row_idx, col_idx)
+manual_header_col = {id(h): i for i, h in enumerate(manual_headers)}
+
+for _col_idx, _header in enumerate(manual_headers):
+    _header.bind('<Button-1>', lambda e, ci=_col_idx: _on_header_press(e, ci))
+    _header.bind('<B1-Motion>', lambda e, ci=_col_idx: _on_header_motion(e, ci))
 
 
 def _scroll_to_row(row_idx):
@@ -952,13 +970,18 @@ def _scroll_to_row(row_idx):
         manual_grid_canvas.yview_moveto(max(0, (y + h - canvas_height)) / total_height)
 
 
-def _update_manual_row_highlight():
+def _update_manual_grid_highlight():
     for idx, row in enumerate(manual_rows):
-        selected = idx in manual_selected_rows
-        row['selector'].config(bg="#FFCC00" if selected else "#e8e8e8",
-                                fg="#002855" if selected else "#333333")
-        entry_bg = "#FFF3CD" if selected else "white"
-        for key in MANUAL_COL_KEYS:
+        row_selected = idx in manual_selected_rows
+        row['selector'].config(bg="#FFCC00" if row_selected else "#e8e8e8",
+                                fg="#002855" if row_selected else "#333333")
+        for col_idx, key in enumerate(MANUAL_COL_KEYS):
+            if row_selected:
+                entry_bg = "#FFF3CD"
+            elif (idx, col_idx) in manual_selected_cells:
+                entry_bg = "#D6EAF8"
+            else:
+                entry_bg = "white"
             row[key].config(bg=entry_bg)
     n = len(manual_selected_rows)
     manual_selection_label.config(text=f"{n} linha(s) selecionada(s)" if n else "")
@@ -967,6 +990,8 @@ def _update_manual_row_highlight():
 def _on_row_selector_click(event, row_idx):
     # Click = select only this row; Ctrl+click = toggle; Shift+click = range,
     # matching the usual Excel row-number gutter behavior.
+    manual_selected_cells.clear()
+    manual_cell_anchor[0] = None
     shift = bool(event.state & 0x0001)
     ctrl = bool(event.state & 0x0004)
     if shift and manual_last_clicked_row[0] is not None:
@@ -984,13 +1009,81 @@ def _on_row_selector_click(event, row_idx):
         manual_selected_rows.clear()
         manual_selected_rows.add(row_idx)
         manual_last_clicked_row[0] = row_idx
-    _update_manual_row_highlight()
+    _update_manual_grid_highlight()
 
 
 def clear_manual_selection():
     manual_selected_rows.clear()
     manual_last_clicked_row[0] = None
-    _update_manual_row_highlight()
+    manual_selected_cells.clear()
+    manual_cell_anchor[0] = None
+    _update_manual_grid_highlight()
+
+
+def _set_cell_selection_range(anchor, current):
+    manual_selected_cells.clear()
+    row_lo, row_hi = sorted((anchor[0], current[0]))
+    col_lo, col_hi = sorted((anchor[1], current[1]))
+    for r in range(row_lo, row_hi + 1):
+        for c in range(col_lo, col_hi + 1):
+            manual_selected_cells.add((r, c))
+
+
+def _on_cell_button_press(event, row_idx, col_idx):
+    # Plain click just places the text cursor (selection stays empty until a
+    # drag actually leaves this cell) — Delete should still behave normally
+    # for a simple click-then-type.
+    manual_selected_rows.clear()
+    manual_selected_cells.clear()
+    manual_cell_anchor[0] = (row_idx, col_idx)
+    _update_manual_grid_highlight()
+
+
+def _on_cell_button_motion(event, row_idx, col_idx):
+    anchor = manual_cell_anchor[0]
+    if anchor is None:
+        return
+    widget = event.widget.winfo_containing(event.x_root, event.y_root)
+    cell = manual_widget_cell.get(id(widget)) if widget is not None else None
+    if cell is None:
+        return
+    if cell == anchor and not manual_selected_cells:
+        return  # still hovering the starting cell — no drag yet
+    _set_cell_selection_range(anchor, cell)
+    _update_manual_grid_highlight()
+
+
+def _on_header_press(event, col_idx):
+    manual_selected_rows.clear()
+    manual_cell_anchor[0] = (0, col_idx)
+    if manual_rows:
+        _set_cell_selection_range((0, col_idx), (len(manual_rows) - 1, col_idx))
+        manual_rows[0][MANUAL_COL_KEYS[col_idx]].focus_set()
+    _update_manual_grid_highlight()
+
+
+def _on_header_motion(event, col_idx):
+    anchor = manual_cell_anchor[0]
+    if anchor is None or not manual_rows:
+        return
+    widget = event.widget.winfo_containing(event.x_root, event.y_root)
+    target_col = manual_header_col.get(id(widget)) if widget is not None else None
+    if target_col is None:
+        return
+    _set_cell_selection_range((0, anchor[1]), (len(manual_rows) - 1, target_col))
+    _update_manual_grid_highlight()
+
+
+def _clear_selected_cells(event=None):
+    # Bound to <Delete> on every grid Entry; only takes over when there is an
+    # active drag/column selection, otherwise falls through to the default
+    # single-character delete.
+    if not manual_selected_cells:
+        return None
+    for (r, c) in manual_selected_cells:
+        if r < len(manual_rows):
+            manual_rows[r][MANUAL_COL_KEYS[c]].delete(0, END)
+    return "break"
 
 
 def clear_selected_rows():
@@ -1013,8 +1106,11 @@ def _rebuild_manual_grid(values_list):
     for row in manual_rows:
         row['selector'].destroy()
         for key in MANUAL_COL_KEYS:
+            manual_widget_cell.pop(id(row[key]), None)
             row[key].destroy()
     manual_rows.clear()
+    manual_selected_cells.clear()
+    manual_cell_anchor[0] = None
 
     total_rows = max(20, len(values_list))
     for i in range(total_rows):
@@ -1023,7 +1119,7 @@ def _rebuild_manual_grid(values_list):
             for key in MANUAL_COL_KEYS:
                 row_entries[key].insert(0, values_list[i].get(key, ''))
 
-    _update_manual_row_highlight()
+    _update_manual_grid_highlight()
     _on_manual_grid_configure()
 
 
@@ -1150,6 +1246,10 @@ def add_manual_row():
         entry.bind('<Down>', lambda e, ri=row_index, ci=col_idx: _handle_manual_arrow(e, ri, ci, 'down'))
         entry.bind('<Left>', lambda e, ri=row_index, ci=col_idx: _handle_manual_arrow(e, ri, ci, 'left'))
         entry.bind('<Right>', lambda e, ri=row_index, ci=col_idx: _handle_manual_arrow(e, ri, ci, 'right'))
+        entry.bind('<Button-1>', lambda e, ri=row_index, ci=col_idx: _on_cell_button_press(e, ri, ci), add='+')
+        entry.bind('<B1-Motion>', lambda e, ri=row_index, ci=col_idx: _on_cell_button_motion(e, ri, ci), add='+')
+        entry.bind('<Delete>', _clear_selected_cells)
+        manual_widget_cell[id(entry)] = (row_index, col_idx)
         _bind_manual_mousewheel(entry)
     manual_rows.append(row_entries)
     return row_entries
