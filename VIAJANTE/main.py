@@ -598,22 +598,22 @@ frame_top = Frame(frame_principal, bg="#002855")
 frame_top.pack(fill=X, padx=10, pady=5)
 
 # Configure grid columns for proper spacing.
-# Each panel (selection / truck icons / summary) gets its own real column so
-# they can never overlap, regardless of window/screen size. Previously all
-# three were placed in column 0 and pushed apart with hardcoded pixel padx
-# offsets, which broke (overlapping widgets) on smaller screens.
-frame_top.grid_columnconfigure(0, weight=0, minsize=500)
-frame_top.grid_columnconfigure(1, weight=1, minsize=500)
-frame_top.grid_columnconfigure(2, weight=0, minsize=280)
+# Row 0 lays out three panels side by side: vehicle selection (far left),
+# truck icons (middle), summary/infos (far right). Rows 1-2 hold the
+# secondary controls (checkboxes, flechinha, tipo de saturação, cód. destino)
+# spanning the full width below that.
+frame_top.grid_columnconfigure(0, weight=1, minsize=80)
+frame_top.grid_columnconfigure(1, weight=1, minsize=80)
+frame_top.grid_columnconfigure(2, weight=1, minsize=80)
 
-frame_selecao = Frame(frame_top, bg="#002855")
-frame_selecao.grid(row=0, column=0, sticky='nw', padx=10)
+frame_selecao = Frame(frame_top,bg="#002855")
+frame_selecao.grid(row=0, column=0, sticky='nw', padx=1)
 
 Label(frame_selecao, text="Selecione o tipo de veículo:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").grid(row=0, column=0, columnspan=3, pady=(0, 3), sticky='w')
 
 veiculo_var = StringVar(value='')
 frame_veiculos = Frame(frame_selecao, bg="#002855")
-frame_veiculos.grid(row=1, column=0, columnspan=3, sticky='w')
+frame_veiculos.grid(row=1, column=0, columnspan=1, sticky='e')
 
 style = ttk.Style()
 style.theme_use('clam')
@@ -635,13 +635,10 @@ for i, (nome, cod) in enumerate(sorted(veiculos_dict.items())):
                          value=str(cod), style="Vehicle.Toolbutton")
     rb.grid(row=i // colunas, column=i % colunas, sticky='w', padx=2, pady=1)
 
-label_veiculo = Label(frame_selecao, text="", bg="#002855", fg="#FFCC00", font=("Arial", 9, "bold"))
-label_veiculo.grid(row=2, column=1, columnspan=3, pady=1)
-
 # Custom checkbox function to show dark checkmark
-def create_custom_checkbox(parent, text, variable, row, col):
+def create_custom_checkbox(parent, text, variable, row, col, columnspan=1):
     frame = Frame(parent, bg="#002855")
-    frame.grid(row=row, column=col, columnspan=3, sticky='w', pady=(3,2))
+    frame.grid(row=row, column=col, columnspan=columnspan, sticky='w', pady=(3,2))
     
     # Canvas for custom checkbox
     canvas = Canvas(frame, width=16, height=16, bg="#002855", highlightthickness=0)
@@ -671,17 +668,69 @@ def create_custom_checkbox(parent, text, variable, row, col):
     update_display()
     return frame
 
+# Row 1: placed directly on frame_top's 3-column grid (the same columns row 0
+# uses for frame_selecao / frame_caminhoes / frame_resumo), one group per
+# column: (1,0) usar veículo escolhido, (1,1) Flechinha, (1,2) Tipo de Saturação.
+frame_row1_col0 = Frame(frame_top, bg="#002855")
+frame_row1_col0.grid(row=1, column=0, sticky='nw', padx=(10, 0), pady=(5, 2))
+
 modo_manual = BooleanVar(value=False)
-check_manual = create_custom_checkbox(frame_selecao, "Usar veículo escolhido para todos", modo_manual, 2, 0)
+check_manual = create_custom_checkbox(frame_row1_col0, "Usar veículo escolhido para todos", modo_manual, 0, 0)
+
+label_veiculo = Label(frame_row1_col0, text="", bg="#002855", fg="#FFCC00", font=("Arial", 9, "bold"))
+label_veiculo.grid(row=0, column=1, sticky='w', padx=(10, 0))
+
+
+
+frame_row1_col1 = Frame(frame_top, bg="#002855")
+
+frame_row1_col1.grid(row=1, column=1, pady=(5, 2), sticky='nw', padx=(10,100))
+
+# Flechinha dropdown for sheet selection
+Label(frame_row1_col1, text="Flechinha:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT)
+
+
+flechinha_var = StringVar(value='')
+
+# Configure style for Flechinha combobox with yellow background
+style.configure('Flechinha.TCombobox', fieldbackground='#FFCC00', background='#FFCC00', foreground='#002855')
+style.map('Flechinha.TCombobox',
+          fieldbackground=[('readonly', '#FFCC00')],
+          selectbackground=[('readonly', '#FFCC00')],
+          selectforeground=[('readonly', '#002855')],
+          foreground=[('readonly', '#002855')])
+
+flechinha_combo = ttk.Combobox(frame_row1_col1, textvariable=flechinha_var, width=12, state='readonly',
+                                font=("Arial", 9), style='Flechinha.TCombobox')
+flechinha_combo['values'] = ['', 'Geral', 'Sábado', 'Domingo', 'Feriado']
+flechinha_combo.pack(side=LEFT)
+
+# Tipo de Saturação: switches the main table into the ad-hoc PN calculator.
+# Selecting any of the three options (including the blank one) activates the
+# ad-hoc panel; the value chosen is just a tag carried on the calculation/export.
+frame_row1_col2 = Frame(frame_top, bg="#002855")
+frame_row1_col2.grid(row=1, column=2, sticky='ne', padx=(0, 100), pady=(5, 2))
+
+Label(frame_row1_col2, text="Tipo de Saturação:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT, padx=(0, 5))
+tipo_saturacao_var = StringVar(value='')
+
+tipo_saturacao_combo = ttk.Combobox(frame_row1_col2, textvariable=tipo_saturacao_var, width=10, state='readonly',
+                                     font=("Arial", 9), style='Flechinha.TCombobox')
+tipo_saturacao_combo['values'] = ['', 'Volume', 'Peso']
+tipo_saturacao_combo.pack(side=LEFT)
+
+# Row 2: same pattern — (2,0) usar todos os cód destino, (2,1) Cód. Destino
+# entry, (2,2) Atualizar Dados button.
+frame_row2_col0 = Frame(frame_top, bg="#002855")
+frame_row2_col0.grid(row=2, column=0, sticky='nw', padx=(10, 0), pady=(0, 5))
 
 use_all_cod_destino = BooleanVar(value=False)
-check_all_cod = create_custom_checkbox(frame_selecao, "Usar todos os COD DESTINO dos arquivos", use_all_cod_destino, 3, 0)
+check_all_cod = create_custom_checkbox(frame_row2_col0, "Usar todos os COD DESTINO dos arquivos", use_all_cod_destino, 0, 0)
 
-# Create a frame for Cód. Destino and button on same row as second checkbox
-frame_cod_destino = Frame(frame_selecao, bg="#002855")
-frame_cod_destino.grid(row=3, column=3, columnspan=5, sticky='w', padx=(20, 0), pady=(0,3))
+frame_row2_col1 = Frame(frame_top, bg="#002855")
+frame_row2_col1.grid(row=2, column=1, sticky='nw',pady=(0, 5))
 
-Label(frame_cod_destino, text="Cód. Destino:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT)
+Label(frame_row2_col1, text="Cód. Destino:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT)
 cod_destino_var = StringVar(value='1080')
 
 def validate_numeric(P):
@@ -690,43 +739,17 @@ def validate_numeric(P):
 
 
 vcmd = (janela.register(validate_numeric), '%P')
-entry_cod_destino = Entry(frame_cod_destino, textvariable=cod_destino_var, width=12, validate="key", validatecommand=vcmd)
+entry_cod_destino = Entry(frame_row2_col1, textvariable=cod_destino_var, width=12, validate="key", validatecommand=vcmd)
 entry_cod_destino.pack(side=LEFT, padx=5)
 
-btn_atualizar = ttk.Button(frame_cod_destino, text="Atualizar Dados",
+frame_row2_col2 = Frame(frame_top, bg="#002855")
+frame_row2_col2.grid(row=2, column=2, sticky='ne', padx=(0, 100), pady=(0, 5))
+
+
+Label(frame_row2_col2, text="Realizar Calculo", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT)
+btn_atualizar = ttk.Button(frame_row2_col2, text="Calcular",
                            command=lambda: atualizar(), style="Highlight.TButton")
-btn_atualizar.pack(side=LEFT, padx=5)
-
-# Flechinha dropdown for sheet selection
-Label(frame_cod_destino, text="Flechinha:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT, padx=(30, 5))
-flechinha_var = StringVar(value='')
-
-# Configure style for Flechinha combobox with yellow background
-style.configure('Flechinha.TCombobox', fieldbackground='#FFCC00', background='#FFCC00', foreground='#002855')
-style.map('Flechinha.TCombobox', 
-          fieldbackground=[('readonly', '#FFCC00')],
-          selectbackground=[('readonly', '#FFCC00')],
-          selectforeground=[('readonly', '#002855')],
-          foreground=[('readonly', '#002855')])
-
-flechinha_combo = ttk.Combobox(frame_cod_destino, textvariable=flechinha_var, width=12, state='readonly',
-                                font=("Arial", 9), style='Flechinha.TCombobox')
-flechinha_combo['values'] = ['', 'Geral', 'Sábado', 'Domingo', 'Feriado']
-flechinha_combo.pack(side=LEFT, padx=5)
-
-# Tipo de Saturação: switches the main table into the ad-hoc PN calculator.
-# Selecting any of the three options (including the blank one) activates the
-# ad-hoc panel; the value chosen is just a tag carried on the calculation/export.
-# Packed directly onto the SAME frame_cod_destino row, right after Flechinha,
-# in normal left-to-right order (a separate overlapping-grid-column frame was
-# tried here before and it visually overlapped/hid the Flechinha combo).
-Label(frame_cod_destino, text="Tipo de Saturação:", font=("Arial", 10, "bold"), bg="#002855", fg="#FFCC00").pack(side=LEFT, padx=(20, 5))
-tipo_saturacao_var = StringVar(value='')
-
-tipo_saturacao_combo = ttk.Combobox(frame_cod_destino, textvariable=tipo_saturacao_var, width=10, state='readonly',
-                                     font=("Arial", 9), style='Flechinha.TCombobox')
-tipo_saturacao_combo['values'] = ['', 'Volume', 'Peso']
-tipo_saturacao_combo.pack(side=LEFT, padx=5)
+btn_atualizar.pack(side=LEFT)
 
 
 def _on_tipo_saturacao_change(event=None):
@@ -741,15 +764,15 @@ janela.option_add('*TCombobox*Listbox.foreground', '#002855')
 janela.option_add('*TCombobox*Listbox.selectBackground', '#FFD633')
 janela.option_add('*TCombobox*Listbox.selectForeground', '#002855')
 
-frame_caminhoes = Frame(frame_top,  bg="#C9C9C9")
-frame_caminhoes.grid(row=0, column=0, sticky='nw')
-canvas_caminhoes = Canvas(frame_caminhoes, width=450, height=250,  bg="#E0E0E0", highlightthickness=0)
+frame_caminhoes = Frame(frame_top,  bg="#002855")
+frame_caminhoes.grid(row=0, column=1)
+
+canvas_caminhoes = Canvas(frame_caminhoes, width=490, height=250, bg="#002855", highlightthickness=0)
+
 canvas_caminhoes.pack()
 
-
-
 frame_resumo = Frame(frame_top, bg="#002855")
-frame_resumo.grid(row=0, column=0, sticky='ne', padx=(0, 10))
+frame_resumo.grid(row=0, column=2, sticky='ne', padx=(0, 10))
 
 tree_resumo = ttk.Treeview(frame_resumo, columns=("Info", "Valor"), show="headings", height=6)
 tree_resumo.heading("Info", text="Info")
@@ -772,7 +795,7 @@ loading_label = Label(frame_bottom, text="Processando... Por favor, aguarde.",
                       font=("Arial", 14, "bold"), bg="#002855", fg="#FFCC00",
                       relief="solid", borderwidth=2, padx=15, pady=8)
 
-frame_filters = Frame(frame_bottom, bg="#f0f0f0")
+frame_filters = Frame(frame_bottom,  bg="#002855")
 frame_filters.pack(fill=X, pady=(5, 2))
 
 # Create a frame for the treeview with scrollbars
@@ -1327,8 +1350,8 @@ def atualizar():
             except ValueError:
                 cod_destino_values = [1080]
 
-            cod = veiculo_var.get()
-            label_veiculo.config(text=f"Código selecionado: {cod}")
+            # cod = veiculo_var.get()
+            # label_veiculo.config(text=f"Código selecionado: {cod}")
 
             # Prepare manual vehicle code to pass into input_demanda and consolidar_dados
             try:
